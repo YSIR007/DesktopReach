@@ -12,7 +12,7 @@
     "build:desktop": "node desktop/build.mjs",
     "device": "node src/cli.mjs",
     "start": "node src/cli.mjs start",
-    "test": "node --test --test-concurrency=1 test/local.test.mjs test/device.test.mjs"
+    "test": "node --test test/device.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

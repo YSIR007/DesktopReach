@@ -4,7 +4,7 @@ import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile as readLocalFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:https';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { hostname, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -24,12 +24,17 @@ async function runCli(...args) {
 }
 
 async function launchDevice(dataDirectory) {
-  const child = spawn(process.execPath, [cli, 'start', '--stop-with-stdin', '--data-dir', dataDirectory], {
+  const child = spawn(process.execPath, [cli, 'start', '--stop-with-stdin', '--show-controllers', '--data-dir', dataDirectory], {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
   let diagnostic = '';
+  let controllers = [];
   const output = createInterface({ input: child.stdout });
+  output.on('line', (line) => {
+    const message = JSON.parse(line);
+    if (message.type === 'controllers') controllers = message.controllers;
+  });
   child.stderr.setEncoding('utf8').on('data', (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
   const exited = once(child, 'exit');
   async function close() {
@@ -49,7 +54,14 @@ async function launchDevice(dataDirectory) {
       delay(15_000, null, { ref: false }),
     ]);
     assert.equal(ready?.type, 'ready', '设备服务未在限定时间内启动');
-    return { url: new URL(ready.url), publicCertificate: ready.publicCertificate, close };
+    async function waitForControllers(predicate) {
+      for (let attempt = 0; attempt < 35; attempt++) {
+        if (predicate(controllers)) return controllers;
+        await delay(100);
+      }
+      assert.fail('来访设备列表未及时更新：' + JSON.stringify(controllers));
+    }
+    return { url: new URL(ready.url), publicCertificate: ready.publicCertificate, close, waitForControllers };
   } catch (error) {
     await close().catch(() => {});
     throw error;
@@ -219,11 +231,32 @@ test('局域网启动自动生成公开证书，同一地址重启后仍可使�
   assert.equal(device.publicCertificate, certificate.raw.toString('base64'));
   assert.equal(await requestUnauthenticated(device.url, certificate.toString()), 401);
 
-  await t.test('导入一份接入信息后，按 Codex 配置启动即可读取文件', async () => {
-    const { token } = JSON.parse(await runCli('key', 'create', '连接端', '--data-dir', dataDirectory));
+  await t.test('既有接入记录可识别，导入、访问、断开和移除时设备列表正确更新', async () => {
+    const { id, token } = JSON.parse(await runCli('key', 'create', '连接端', '--data-dir', dataDirectory));
     const pairing = { version: 1, url: device.url.href, certificate: device.publicCertificate, token };
     const clientDirectory = join(root, '连接端数据');
-    await writeFile(join(root, 'mcp'), `require('node:fs').writeFileSync('codex-registration.json', JSON.stringify(process.argv.slice(2)));`);
+    const savedDirectory = join(clientDirectory, 'connections');
+    const serverName = 'desktopreach_' + lanAddress.replaceAll('.', '_') + '_' + device.url.port;
+    await mkdir(savedDirectory, { recursive: true });
+    await writeFile(join(savedDirectory, serverName + '.desktopreach'), JSON.stringify(pairing));
+    const [legacy] = JSON.parse(await runCli('connections', 'list', '--data-dir', clientDirectory));
+    assert.deepEqual([legacy.name, legacy.url, legacy.status], [serverName, device.url.href, 'saved']);
+    assert.ok(!legacy.token && !legacy.certificate);
+
+    await writeFile(join(root, 'mcp'), `
+      const fs = require('node:fs');
+      const [action, name] = process.argv.slice(2);
+      const filename = 'codex-registration.json';
+      if (action === 'add') fs.writeFileSync(filename, JSON.stringify(process.argv.slice(2)));
+      else if (action === 'get' && fs.existsSync(filename)) {
+        const [, , , command, ...args] = JSON.parse(fs.readFileSync(filename));
+        console.log(JSON.stringify({ name, transport: { type: 'stdio', command, args } }));
+      } else if (action === 'remove') fs.unlinkSync(filename);
+      else {
+        console.error("No MCP server named '" + name + "' found.");
+        process.exitCode = 1;
+      }
+    `);
 
     function runImport(invitation) {
       const child = runFile(process.execPath, [cli, 'pair', '--data-dir', clientDirectory, '--codex', process.execPath], {
@@ -235,23 +268,61 @@ test('局域网启动自动生成公开证书，同一地址重启后仍可使�
 
     const result = JSON.parse((await runImport(pairing)).stdout);
     assert.equal(result.url, device.url.href);
-    const registration = await readLocalFile(join(root, 'codex-registration.json'), 'utf8');
+    assert.equal(result.deviceName, hostname());
+    assert.equal(result.status, 'online');
+    assert.ok(Number.isFinite(Date.parse(result.lastSeenAt)));
+    const registrationPath = join(root, 'codex-registration.json');
+    const registration = await readLocalFile(registrationPath, 'utf8');
     assert.ok(!registration.includes(token), '访问密钥不能写入 Codex 命令参数');
     const [action, name, separator, command, ...args] = JSON.parse(registration);
     assert.deepEqual([action, name, separator], ['add', result.name, '--']);
+    const [online] = JSON.parse(await runCli('connections', 'check', '--data-dir', clientDirectory));
+    assert.deepEqual([online.deviceName, online.status], [hostname(), 'online']);
+    assert.ok(!online.token && !online.certificate);
+    assert.deepEqual(await device.waitForControllers((entries) => entries.length === 0), []);
     const bridge = new StdioClientTransport({ command, args });
     const client = new Client({ name: 'desktopreach-pairing-acceptance', version: '0.1.0' });
     try {
       await client.connect(bridge, { timeout: 12_000 });
       assert.deepEqual((await client.listTools()).tools.map(({ name: toolName }) => toolName), ['read_file']);
       await assertReadable(client);
+      const controllers = await device.waitForControllers((entries) => entries.some((entry) => entry.connected));
+      assert.equal(controllers.length, 1);
+      assert.deepEqual([controllers[0].computerName, controllers[0].address, controllers[0].keyName], [hostname(), lanAddress, '连接端']);
+      assert.ok(Number.isFinite(Date.parse(controllers[0].lastActiveAt)));
+      assert.ok(!JSON.stringify(controllers).includes(token));
     } finally {
       await client.close();
     }
+    await device.waitForControllers((entries) => entries.every((entry) => !entry.connected && !entry.reading));
 
     const mismatched = new URL(device.url);
     mismatched.hostname = lanAddress === '10.0.0.1' ? '10.0.0.2' : '10.0.0.1';
     await assert.rejects(runImport({ ...pairing, url: mismatched.href }), /公开证书与连接地址不匹配/);
     await assert.rejects(runImport({ ...pairing, token: 'dr_' + '0'.repeat(32) + '.' + 'A'.repeat(43) }), /访问密钥无效或已撤销/);
+
+    async function manageConnection(action) {
+      const { stdout } = await runFile(process.execPath, [cli, 'connections', action, name,
+        '--data-dir', clientDirectory, '--codex', process.execPath], { cwd: root, windowsHide: true, timeout: 25_000 });
+      return stdout.trim();
+    }
+    const reconnected = JSON.parse(await manageConnection('reconnect'));
+    assert.equal(reconnected.status, 'online');
+    await runCli('key', 'revoke', id, '--data-dir', dataDirectory);
+    const [revoked] = JSON.parse(await runCli('connections', 'check', '--data-dir', clientDirectory));
+    assert.equal(revoked.status, 'unauthorized');
+    assert.equal(revoked.lastSeenAt, reconnected.lastSeenAt);
+    await device.close();
+    device = undefined;
+    const [offline] = JSON.parse(await runCli('connections', 'check', '--data-dir', clientDirectory));
+    assert.equal(offline.status, 'unreachable');
+    assert.equal(offline.lastSeenAt, revoked.lastSeenAt);
+
+    await writeFile(registrationPath, JSON.stringify([action, name, separator, command, args[0], join(root, 'other.desktopreach')]));
+    await assert.rejects(manageConnection('remove'), /同名配置已指向其他接入/);
+    await writeFile(registrationPath, registration);
+    await manageConnection('remove');
+    assert.deepEqual(JSON.parse(await runCli('connections', 'list', '--data-dir', clientDirectory)), []);
+    await assert.rejects(readLocalFile(registrationPath), { code: 'ENOENT' });
   });
 });

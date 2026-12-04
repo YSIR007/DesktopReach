@@ -5,6 +5,17 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const defaultDataDirectory = join(process.env.LOCALAPPDATA ?? homedir(), 'DesktopReach');
+export const computerNameHeader = 'x-desktopreach-computer';
+
+export function cleanComputerName(value) {
+  return typeof value === 'string' ? value.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 64).toWellFormed() : '';
+}
+
+export function decodeComputerName(value) {
+  if (typeof value !== 'string' || value.length > 768) return '';
+  try { return cleanComputerName(decodeURIComponent(value)); }
+  catch { return ''; }
+}
 
 export function isWithin(directory, target) {
   const route = relative(directory, target);

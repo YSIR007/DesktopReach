@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 namespace DesktopReach
 {
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
         private const int MaxPairingLength = 16384;
         private static readonly Color Accent = Color.FromArgb(21, 105, 96);
@@ -56,8 +56,8 @@ namespace DesktopReach
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Microsoft YaHei UI", 9F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(558, 430);
-            MinimumSize = new Size(500, 400);
+            ClientSize = new Size(682, 462);
+            MinimumSize = new Size(640, 474);
             StartPosition = FormStartPosition.CenterScreen;
             ShowInTaskbar = false;
             BackColor = Color.FromArgb(246, 249, 249);
@@ -86,10 +86,10 @@ namespace DesktopReach
             var tabs = new TabControl { Dock = DockStyle.Fill };
             var servicePage = new TabPage("服务") { AutoScroll = true, BackColor = Color.White };
             var keyPage = new TabPage("密钥") { BackColor = Color.White };
-            var pairingPage = new TabPage("接入") { BackColor = Color.White };
             tabs.TabPages.Add(servicePage);
             tabs.TabPages.Add(keyPage);
             tabs.TabPages.Add(pairingPage);
+            tabs.TabPages.Add(controllerPage);
             frame.Controls.Add(tabs, 0, 1);
             errorText.Margin = new Padding(2, 6, 2, 2);
             frame.Controls.Add(errorText, 0, 2);
@@ -137,13 +137,7 @@ namespace DesktopReach
             keyLayout.Controls.Add(keyActions, 0, 2);
             keyPage.Controls.Add(keyLayout);
 
-            var pairingLayout = Stack();
-            pairingLayout.Padding = new Padding(16, 12, 16, 12);
-            pairingLayout.Controls.Add(LabelFor("粘贴其他电脑复制的接入信息或文件，也可以直接打开文件。"));
-            pairingLayout.Controls.Add(TextWithButtons(pairingText, pastePairing, openPairing));
-            pairingLayout.Controls.Add(configureCodex);
-            pairingLayout.Controls.Add(pairingResult);
-            pairingPage.Controls.Add(pairingLayout);
+            BuildDevicePages(tabs);
 
             var menu = new ContextMenuStrip();
             menu.Items.Add("打开 DesktopReach", null, (_, __) => ShowPanel());
@@ -177,7 +171,7 @@ namespace DesktopReach
                 pairingResult.Text = "";
                 UpdateControls();
             };
-            configureCodex.Click += async (_, __) => await RunActionAsync(ConfigureCodexAsync);
+            configureCodex.Click += async (_, __) => await RunPairingActionAsync(ConfigureCodexAsync, "正在验证设备并配置 Codex…");
             keys.SelectedIndexChanged += (_, __) => UpdateControls();
             createKey.Click += async (_, __) => await RunActionAsync(CreateKeyAsync);
             revokeKey.Click += async (_, __) => await RunActionAsync(RevokeKeyAsync);
@@ -302,7 +296,7 @@ namespace DesktopReach
         {
             var registered = await device.ConfigureCodexAsync(pairingText.Text.Trim());
             pairingText.Clear();
-            pairingResult.Text = "已配置 " + registered.name + "。重开 Codex 后可用 /mcp 查看。";
+            ShowRegisteredDevice(registered, "接入成功");
         }
 
         private async Task RevokeKeyAsync()
@@ -355,11 +349,12 @@ namespace DesktopReach
             copyAddress.Enabled = trayCopy.Enabled = running && address.TextLength > 0;
             exportCertificate.Enabled = !busy && running && endpoint != null && !string.IsNullOrEmpty(endpoint.publicCertificate);
             pairingText.Enabled = pastePairing.Enabled = openPairing.Enabled = !busy;
-            configureCodex.Enabled = !busy && !string.IsNullOrWhiteSpace(pairingText.Text);
+            configureCodex.Enabled = !busy && !refreshingDevices && !string.IsNullOrWhiteSpace(pairingText.Text);
+            UpdateDeviceControls();
             bool configured = storedSettings != null;
             createKey.Enabled = !busy && configured;
             revokeKey.Enabled = createKey.Enabled && keys.SelectedItems.Count == 1;
-            status.Text = busy ? "处理中" : (running ? "运行中" : (configured ? "已停止" : "待设置"));
+            status.Text = busy ? "处理中" : (running ? "本机服务运行中" : (configured ? "本机服务已停止" : "本机服务未设置"));
             status.ForeColor = running ? Accent : Color.FromArgb(67, 85, 91);
             tray.Text = "DesktopReach · " + status.Text;
             keyHint.Text = configured ? (keys.Items.Count == 0 ? "还没有访问密钥" : "访问密钥")
@@ -412,6 +407,7 @@ namespace DesktopReach
 
         protected override void Dispose(bool disposing)
         {
+            if (disposing) deviceListTimer.Dispose();
             if (disposing && tray != null)
             {
                 device.Exited -= ServiceExited;

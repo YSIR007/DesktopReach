@@ -3,11 +3,13 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import { hostname } from 'node:os';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, isInitializeRequest, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { connectCommander, readFileTool } from './commander.mjs';
+import { cleanComputerName, computerNameHeader, decodeComputerName } from './device-config.mjs';
 import { openKeyStore } from './keys.mjs';
 import { getLanCertificate } from './lan-certificate.mjs';
 
@@ -21,6 +23,7 @@ function replyError(res, status, message, code = -32000) {
 export async function startDeviceServer(config) {
   const keys = openKeyStore(config.dataDirectory);
   const sessions = new Map();
+  const computerName = cleanComputerName(hostname()) || 'DesktopReach';
   const app = createMcpExpressApp({ host: config.host, allowedHosts: [config.host] });
   app.disable('x-powered-by');
   let tls;
@@ -39,7 +42,7 @@ export async function startDeviceServer(config) {
   let url;
   let stopping;
 
-  async function openSession(keyId, req, res) {
+  async function openSession(key, req, res) {
     if (sessions.size >= maxSessions) return replyError(res, 503, '当前会话数已达上限');
     const id = randomUUID();
     const transport = new StreamableHTTPServerTransport({
@@ -47,14 +50,30 @@ export async function startDeviceServer(config) {
       enableJsonResponse: true,
     });
     transport.onclose = () => sessions.delete(id);
-    sessions.set(id, { keyId, transport, lastActive: Date.now() });
-    const mcp = new Server({ name: 'desktop-reach', version: '0.1.0' }, { capabilities: { tools: {} } });
+    const session = {
+      keyId: key.id,
+      keyName: key.name,
+      computerName: decodeComputerName(req.get(computerNameHeader)),
+      address: req.socket.remoteAddress ?? '',
+      transport,
+      lastActive: Date.now(),
+      streams: 0,
+      reads: 0,
+    };
+    sessions.set(id, session);
+    const mcp = new Server({ name: 'desktop-reach', title: computerName, version: '0.1.0' }, { capabilities: { tools: {} } });
     mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [readFileTool] }));
     mcp.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (request.params.name !== readFileTool.name) {
         return { isError: true, content: [{ type: 'text', text: '设备未开放此工具' }] };
       }
-      return commander.read(request.params.arguments, extra.signal);
+      session.reads++;
+      try {
+        return await commander.read(request.params.arguments, extra.signal);
+      } finally {
+        session.reads--;
+        session.lastActive = Date.now();
+      }
     });
     try {
       await mcp.connect(transport);
@@ -69,19 +88,24 @@ export async function startDeviceServer(config) {
     if (stopping) return replyError(res, 503, '设备服务正在关闭');
     const origin = req.get('origin');
     if (origin && origin !== url.origin) return replyError(res, 403, '请求来源未授权');
-    const keyId = await keys.authenticate(req.get('authorization'));
-    if (!keyId) {
+    const key = await keys.authenticate(req.get('authorization'));
+    if (!key) {
       res.set('WWW-Authenticate', 'Bearer');
       return replyError(res, 401, '密钥无效或已撤销');
     }
     const id = req.get('mcp-session-id');
     if (id) {
       const session = sessions.get(id);
-      if (!session || session.keyId !== keyId) return replyError(res, 404, '会话不存在');
+      if (!session || session.keyId !== key.id) return replyError(res, 404, '会话不存在');
       session.lastActive = Date.now();
+      if (req.method === 'GET') {
+        session.streams++;
+        res.once('close', () => { session.streams--; });
+      }
       return session.transport.handleRequest(req, res, req.body);
     }
-    if (req.method === 'POST' && isInitializeRequest(req.body)) return openSession(keyId, req, res);
+    if (req.method === 'HEAD') return res.set(computerNameHeader, encodeURIComponent(computerName)).status(204).end();
+    if (req.method === 'POST' && isInitializeRequest(req.body)) return openSession(key, req, res);
     return replyError(res, 400, '请先初始化会话', -32600);
   });
   app.use((error, _req, res, next) => {
@@ -109,6 +133,26 @@ export async function startDeviceServer(config) {
     })).finally(() => { sweep = undefined; });
   }, 1000).unref();
 
+  function listControllers() {
+    const controllers = new Map();
+    for (const session of sessions.values()) {
+      if (!session.transport.sessionId) continue;
+      const { keyId, keyName, computerName, address, lastActive, streams, reads } = session;
+      const identity = JSON.stringify([keyId, address, computerName]);
+      const existing = controllers.get(identity);
+      if (existing) {
+        existing.lastActive = Math.max(existing.lastActive, lastActive);
+        existing.connected ||= streams > 0;
+        existing.reading ||= reads > 0;
+      } else {
+        controllers.set(identity, { keyName, computerName, address, lastActive, connected: streams > 0, reading: reads > 0 });
+      }
+    }
+    return Array.from(controllers.values(), ({ lastActive, ...entry }) => ({
+      ...entry, lastActiveAt: new Date(lastActive).toISOString(),
+    }));
+  }
+
   function close() {
     stopping ??= (async () => {
       clearInterval(timer);
@@ -124,5 +168,5 @@ export async function startDeviceServer(config) {
     })();
     return stopping;
   }
-  return { url, publicCertificate, close };
+  return { url, publicCertificate, listControllers, close };
 }

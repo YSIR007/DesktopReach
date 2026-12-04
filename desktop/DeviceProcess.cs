@@ -32,11 +32,27 @@ namespace DesktopReach
         public string type { get; set; }
         public string url { get; set; }
         public string publicCertificate { get; set; }
+        public ControllerDevice[] controllers { get; set; }
     }
 
-    internal sealed class CodexRegistration
+    internal sealed class PairedDevice
     {
         public string name { get; set; }
+        public string url { get; set; }
+        public string deviceName { get; set; }
+        public string lastSeenAt { get; set; }
+        public string status { get; set; }
+        public string detail { get; set; }
+    }
+
+    internal sealed class ControllerDevice
+    {
+        public string computerName { get; set; }
+        public string address { get; set; }
+        public string keyName { get; set; }
+        public bool connected { get; set; }
+        public bool reading { get; set; }
+        public string lastActiveAt { get; set; }
     }
 
     internal sealed class DeviceProcess
@@ -44,7 +60,8 @@ namespace DesktopReach
         private readonly string project;
         private readonly string node;
         private readonly string dataDirectory;
-        private Process service;
+        private volatile Process service;
+        private volatile ControllerDevice[] controllers = new ControllerDevice[0];
 
         public DeviceProcess(string directory)
         {
@@ -63,7 +80,16 @@ namespace DesktopReach
 
         public bool IsRunning
         {
-            get { return service != null && !service.HasExited; }
+            get
+            {
+                var current = service;
+                return current != null && !current.HasExited;
+            }
+        }
+
+        public ControllerDevice[] Controllers
+        {
+            get { return controllers; }
         }
 
         private string ConfigurationPath
@@ -109,7 +135,33 @@ namespace DesktopReach
             return RunAsync("key", "revoke", id);
         }
 
-        public async Task<CodexRegistration> ConfigureCodexAsync(string pairing)
+        public async Task<PairedDevice> ConfigureCodexAsync(string pairing)
+        {
+            return Decode<PairedDevice>(await RunAsync(pairing, 25000, "pair", "--codex", RequireCodex()));
+        }
+
+        public async Task<PairedDevice[]> ListConnectionsAsync()
+        {
+            return Decode<PairedDevice[]>(await RunAsync("connections", "list"));
+        }
+
+        public async Task<PairedDevice[]> CheckConnectionsAsync(int count)
+        {
+            var timeout = 10000 + 9000 * ((count + 7) / 8);
+            return Decode<PairedDevice[]>(await RunAsync(null, timeout, "connections", "check"));
+        }
+
+        public async Task<PairedDevice> ReconnectAsync(string name)
+        {
+            return Decode<PairedDevice>(await RunAsync(null, 25000, "connections", "reconnect", name, "--codex", RequireCodex()));
+        }
+
+        public Task RemoveConnectionAsync(string name)
+        {
+            return RunAsync(null, 25000, "connections", "remove", name, "--codex", RequireCodex());
+        }
+
+        private static string RequireCodex()
         {
             var codex = FindExecutable("codex.exe");
             if (codex == null)
@@ -121,7 +173,7 @@ namespace DesktopReach
                         .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
             }
             if (codex == null) throw new InvalidOperationException("未找到 Codex，请先安装 Codex 桌面版。");
-            return Decode<CodexRegistration>(await RunAsync(pairing, 25000, "pair", "--codex", codex));
+            return codex;
         }
 
         public async Task<ReadyMessage> StartAsync()
@@ -129,15 +181,19 @@ namespace DesktopReach
             await StopAsync();
             var ready = new TaskCompletionSource<ReadyMessage>();
             var errors = new StringBuilder();
-            var process = CreateProcess(true, new[] { "start", "--stop-with-stdin" });
+            controllers = new ControllerDevice[0];
+            var process = CreateProcess(true, new[] { "start", "--stop-with-stdin", "--show-controllers" });
             process.OutputDataReceived += (_, e) =>
             {
                 if (string.IsNullOrEmpty(e.Data)) return;
                 try
                 {
                     var message = Decode<ReadyMessage>(e.Data);
-                    if (message != null && message.type == "ready" && Uri.IsWellFormedUriString(message.url, UriKind.Absolute))
+                    if (message == null) return;
+                    if (message.type == "ready" && Uri.IsWellFormedUriString(message.url, UriKind.Absolute))
                         ready.TrySetResult(message);
+                    if (message.type == "controllers" && message.controllers != null && service == process)
+                        controllers = message.controllers;
                 }
                 catch (ArgumentException) { }
                 catch (InvalidOperationException) { }
@@ -202,6 +258,7 @@ namespace DesktopReach
                 if (!process.WaitForExit(4000)) throw new TimeoutException("设备服务未能退出。");
             });
             service = null;
+            controllers = new ControllerDevice[0];
             process.Dispose();
         }
 

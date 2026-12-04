@@ -10,6 +10,7 @@ const help = [
   '修改配置：desktop-reach configure 使用与 init 相同的参数',
   '局域网：指定本机局域网 IPv4 即可自动生成 HTTPS 证书，也可通过 --tls-cert 和 --tls-key 使用已有证书',
   '密钥：desktop-reach key create <名称> | key list | key revoke <密钥 ID>',
+  '接入列表：desktop-reach connections list | connections check',
   '启动：desktop-reach start',
   '各命令可通过 --data-dir <目录> 指定本机设备数据位置。',
 ].join('\n');
@@ -24,8 +25,11 @@ async function main([command, ...args]) {
   if (command === 'init' || command === 'configure') {
     for (const name of ['workspace', 'host', 'port', 'tls-cert', 'tls-key']) options[name] = { type: 'string' };
   }
-  if (command === 'start') options['stop-with-stdin'] = { type: 'boolean' };
-  if (command === 'pair') options.codex = { type: 'string' };
+  if (command === 'start') {
+    options['stop-with-stdin'] = { type: 'boolean' };
+    options['show-controllers'] = { type: 'boolean' };
+  }
+  if (command === 'pair' || command === 'connections') options.codex = { type: 'string' };
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
   const dataDirectory = resolve(values['data-dir'] ?? defaultDataDirectory);
 
@@ -67,11 +71,30 @@ async function main([command, ...args]) {
     return;
   }
 
+  if (command === 'connections') {
+    const { listConnections, reconnectDevice, removeConnection } = await import('./pairing.mjs');
+    const [action, name] = positionals;
+    if ((action === 'list' || action === 'check') && positionals.length === 1) {
+      console.log(JSON.stringify(await listConnections(dataDirectory, action === 'check')));
+      return;
+    }
+    if (action === 'reconnect' && positionals.length === 2) {
+      console.log(JSON.stringify(await reconnectDevice(dataDirectory, values.codex, name)));
+      return;
+    }
+    if (action === 'remove' && positionals.length === 2) {
+      await removeConnection(dataDirectory, values.codex, name);
+      return;
+    }
+  }
+
   if (command === 'start' && positionals.length === 0) {
     const config = await loadDevice(dataDirectory);
     const { startDeviceServer } = await import('./device-server.mjs');
     const device = await startDeviceServer(config);
+    let reportTimer;
     const stop = () => {
+      clearInterval(reportTimer);
       device.close().then(
         () => process.exit(0),
         () => process.stderr.write('设备服务未能正常关闭\n', () => process.exit(1)),
@@ -90,6 +113,16 @@ async function main([command, ...args]) {
       console.log('DesktopReach 已启动 ' + device.url.href);
     }
     if (process.connected) process.send(ready);
+    if (values['show-controllers']) {
+      let previous;
+      const report = () => {
+        const message = JSON.stringify({ type: 'controllers', controllers: device.listControllers() });
+        if (message !== previous) console.log(message);
+        previous = message;
+      };
+      report();
+      reportTimer = setInterval(report, 1000).unref();
+    }
     return;
   }
   throw new Error('命令或参数无效，请使用 --help 查看用法');

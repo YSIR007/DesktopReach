@@ -58,7 +58,7 @@ export function openKeyStore(dataDirectory) {
       const id = rawId.toLowerCase();
       const record = await findActive(id);
       if (!record || !/^[0-9a-f]{64}$/.test(record.digest)) return null;
-      return timingSafeEqual(hash(token), Buffer.from(record.digest, 'hex')) ? id : null;
+      return timingSafeEqual(hash(token), Buffer.from(record.digest, 'hex')) ? { id, name: record.name } : null;
     },
     async isActive(id) {
       return Boolean(await findActive(id));

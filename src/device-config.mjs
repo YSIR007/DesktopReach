@@ -48,37 +48,54 @@ export function isLanIPv4(host) {
     || (first === 192 && second === 168);
 }
 
-async function validateConfig(dataDirectory, config) {
-  if (typeof config.workspace !== 'string' || !config.workspace.trim()) {
-    throw new Error('需要指定一个已有的工作目录');
-  }
-  const workspace = await realpath(resolve(config.workspace));
-  if (!(await stat(workspace)).isDirectory()) throw new Error('工作目录必须是目录');
-  if (isWithin(workspace, dataDirectory) || isWithin(dataDirectory, workspace)) {
-    throw new Error('工作目录和设备数据目录必须相互独立');
-  }
-
+async function validateConfig(config) {
   const { host, port, tlsCert, tlsKey } = config;
   if (host !== '127.0.0.1' && !isLanIPv4(host)) throw new Error('监听地址必须是本机回环或局域网 IPv4 地址');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口必须在 0 到 65535 之间');
   if (Boolean(tlsCert) !== Boolean(tlsKey)) {
     throw new Error('自备 HTTPS 证书须同时提供证书和私钥');
   }
-  if (!tlsCert) return { workspace, host, port };
+  const settings = { host, port };
+  const startDirectory = config.startDirectory ?? config.workspace;
+  if (typeof startDirectory === 'string' && startDirectory.trim()) {
+    settings.startDirectory = resolve(startDirectory);
+  }
+  if (!tlsCert) return settings;
 
   const cert = await realpath(resolve(tlsCert));
   const key = await realpath(resolve(tlsKey));
-  if (isWithin(workspace, key)) throw new Error('HTTPS 私钥必须放在工作目录之外');
-  return { workspace, host, port, tlsCert: cert, tlsKey: key };
+  return { ...settings, tlsCert: cert, tlsKey: key };
+}
+
+async function availableStartDirectory(configured) {
+  for (const candidate of [configured, homedir(), process.cwd()].filter(Boolean)) {
+    try {
+      const directory = await realpath(candidate);
+      if ((await stat(directory)).isDirectory()) return directory;
+    } catch {
+      // 原配置的目录不可用时，从当前账号的用户目录起步。
+    }
+  }
+  throw new Error('未找到可用的默认浏览目录。');
 }
 
 export async function initializeDevice(directory, options, { replace = false } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const dataDirectory = await realpath(directory);
-  const config = await validateConfig(dataDirectory, options);
+  const configPath = join(dataDirectory, 'device.json');
+  const requestedDirectory = options.startDirectory ?? options.workspace;
+  let previous;
+  if (replace && requestedDirectory === undefined) {
+    previous = await readFile(configPath, 'utf8').then(JSON.parse).catch((error) => {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    });
+  }
+  const config = await validateConfig({
+    ...options, startDirectory: requestedDirectory ?? previous?.startDirectory ?? previous?.workspace,
+  });
   await mkdir(join(dataDirectory, 'keys'), { recursive: true, mode: 0o700 });
   try {
-    await writeJsonFile(join(dataDirectory, 'device.json'), config, { replace });
+    await writeJsonFile(configPath, config, { replace });
   } catch (error) {
     if (error.code === 'EEXIST') throw new Error('该数据目录已有设备配置');
     throw error;
@@ -95,5 +112,7 @@ export async function loadDevice(directory) {
     if (error.code === 'ENOENT') throw new Error('请先用 init 初始化设备');
     throw error;
   }
-  return { dataDirectory, ...await validateConfig(dataDirectory, config) };
+  const settings = await validateConfig(config);
+  const startDirectory = await availableStartDirectory(settings.startDirectory);
+  return { dataDirectory, ...settings, startDirectory };
 }

@@ -6,7 +6,8 @@ import { openKeyStore } from './keys.mjs';
 
 const help = [
   'DesktopReach Windows 设备服务',
-  '初始化：desktop-reach init --workspace <目录> [--host <IPv4>] [--port <端口>]',
+  '初始化：desktop-reach init [--host <IPv4>] [--port <端口>]',
+  '访问范围由运行 DesktopReach 的 Windows 账号文件权限决定。',
   '修改配置：desktop-reach configure 使用与 init 相同的参数',
   '局域网：指定本机局域网 IPv4 即可自动生成 HTTPS 证书，也可通过 --tls-cert 和 --tls-key 使用已有证书',
   '密钥：desktop-reach key create <名称> | key list | key revoke <密钥 ID>',
@@ -35,7 +36,7 @@ async function main([command, ...args]) {
 
   if ((command === 'init' || command === 'configure') && positionals.length === 0) {
     await initializeDevice(dataDirectory, {
-      workspace: values.workspace,
+      startDirectory: values.workspace,
       host: values.host ?? '127.0.0.1',
       port: values.port === undefined ? 8765 : Number(values.port),
       tlsCert: values['tls-cert'],

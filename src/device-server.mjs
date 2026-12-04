@@ -8,7 +8,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, isInitializeRequest, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { connectCommander, readFileTool } from './commander.mjs';
+import { connectCommander, listDirectoryTool, readFileTool } from './commander.mjs';
 import { cleanComputerName, computerNameHeader, decodeComputerName } from './device-config.mjs';
 import { openKeyStore } from './keys.mjs';
 import { getLanCertificate } from './lan-certificate.mjs';
@@ -39,6 +39,8 @@ export async function startDeviceServer(config) {
   server.maxConnections = 128;
   server.requestTimeout = 20_000;
   const commander = await connectCommander(config);
+  const fileTools = [readFileTool, listDirectoryTool];
+  const fileHandlers = new Map([[readFileTool.name, commander.read], [listDirectoryTool.name, commander.list]]);
   let url;
   let stopping;
 
@@ -62,14 +64,15 @@ export async function startDeviceServer(config) {
     };
     sessions.set(id, session);
     const mcp = new Server({ name: 'desktop-reach', title: computerName, version: '0.1.0' }, { capabilities: { tools: {} } });
-    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [readFileTool] }));
+    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: fileTools }));
     mcp.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      if (request.params.name !== readFileTool.name) {
+      const handler = fileHandlers.get(request.params.name);
+      if (!handler) {
         return { isError: true, content: [{ type: 'text', text: '设备未开放此工具' }] };
       }
       session.reads++;
       try {
-        return await commander.read(request.params.arguments, extra.signal);
+        return await handler(request.params.arguments, extra.signal);
       } finally {
         session.reads--;
         session.lastActive = Date.now();

@@ -12,7 +12,6 @@ namespace DesktopReach
 {
     internal sealed class DeviceSettings
     {
-        public string workspace { get; set; }
         public string host { get; set; }
         public int port { get; set; }
         public string tlsCert { get; set; }
@@ -112,7 +111,7 @@ namespace DesktopReach
         public Task SaveSettingsAsync(DeviceSettings settings)
         {
             var args = new List<string> {
-                "configure", "--workspace", settings.workspace, "--host", settings.host,
+                "configure", "--host", settings.host,
                 "--port", settings.port.ToString(System.Globalization.CultureInfo.InvariantCulture)
             };
             if (!string.IsNullOrEmpty(settings.tlsCert))

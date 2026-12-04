@@ -1,13 +1,13 @@
 # DesktopReach
 
-在被控 Windows 电脑上运行 DesktopReach。客户端通过标准 MCP 连接该电脑，桌面端使用本机的 DesktopCommanderMCP 读取授权工作目录内的文件。
+在被控 Windows 电脑上运行 DesktopReach。客户端通过标准 MCP 配对后，可以读取运行 DesktopReach 的 Windows 账号有权查看的文件。
 
 ## 使用 Windows 托盘应用
 
-1. 在被控电脑 C 上双击 `dist/DesktopReach.exe`，选择共享目录并点击「启动服务」。程序会选用本机的局域网 IPv4 并自动准备 HTTPS 证书。有多个地址时可在下拉框里选择其他电脑能访问的地址。
+1. 在被控电脑 C 上双击 `dist/DesktopReach.exe` 并点击「启动服务」。程序会选用本机的局域网 IPv4 并自动准备 HTTPS 证书。有多个地址时可在下拉框里选择其他电脑能访问的地址。
 2. 在 C 的「密钥」页分别为 A、B 创建访问密钥。创建后点击「复制接入信息」或「保存接入文件」，交给该密钥对应的使用者。
 3. 在 A、B 上打开 DesktopReach 的「接入」页，粘贴收到的接入信息或 `.desktopreach` 文件，点击「配置 Codex」。也可以从该页打开接入文件。程序会验证设备和密钥，并写入本机 Codex 的 MCP 配置。
-4. 重新打开 Codex，输入 `/mcp` 查看已接入的设备，然后让 Codex 用 `read_file` 读取共享目录里的文件。
+4. 重新打开 Codex，输入 `/mcp` 查看已接入的设备。让 Codex 用 `list_directory` 找到文件，再用 `read_file` 读取。
 
 控制端可在「接入」查看已接入的电脑、设备地址、连接状态和上次在线时间，也可以重新接入或移除记录。状态检查使用保存的证书和密钥验证设备是否可达。
 
@@ -40,17 +40,23 @@ npm.cmd run build:desktop
 
 ## 命令行运行
 
-在 Windows 上使用 Node.js 22.12 或更高版本。先准备一个已有的工作目录，再在本项目目录运行以下命令。
+在 Windows 上使用 Node.js 22.12 或更高版本，在本项目目录运行以下命令。
 
 ```powershell
 npm.cmd ci --ignore-scripts
-npm.cmd run device -- init --workspace 'D:\共享项目'
+npm.cmd run device -- init
 npm.cmd run device -- key create A
 npm.cmd run device -- key create B
 npm.cmd start
 ```
 
-默认 MCP 地址为 `http://127.0.0.1:8765/mcp`。为每个 Agent 配置该地址和对应的 `Authorization: Bearer <完整密钥>`。当前工具 `read_file` 接受工作目录内的文件路径，支持按行分页和最多 2 MiB 的普通文件读取。
+默认 MCP 地址为 `http://127.0.0.1:8765/mcp`。为每个 Agent 配置该地址和对应的 `Authorization: Bearer <完整密钥>`。
+
+- `list_directory` 可分页查看被控电脑的目录。可传入盘符或目录的绝对路径，返回的路径可直接传给 `read_file`。省略 `path` 时使用默认浏览目录，新配置以 Windows 用户目录为起点，旧配置保留原相对路径起点。
+- `read_file` 可对 UTF-8 和带 BOM 的 UTF-16 文本分页。用 `offset` 和 `length` 选择行，负数 `offset` 从文件尾部定位。大文本每页最多读取 16 KiB，使用结果中的 `nextByteOffset` 作为下次的 `byteOffset`，可继续读取超长单行数据。
+- `read_file` 支持 PNG、JPEG、GIF、WebP、BMP 和 TIFF。普通图片在 8 MiB 以内可直接返回原图，超过 8 MiB 的图片和 TIFF 会在被控端生成最长边 2048 像素的预览，并返回原图尺寸。
+- 查看细节时传入 `region`，用 `x`、`y`、`width`、`height` 指定原图坐标，单次最多读取 1024 × 1024 像素的原尺寸 PNG 区域。预览和裁剪使用动画或多页图片的第一帧。
+- 需要整体解析的文档和其他二进制格式仍受 2 MiB 上限约束。
 
 设备配置和密钥记录默认保存在 `%LOCALAPPDATA%\DesktopReach`，各命令可用 `--data-dir` 指定独立的数据目录。创建时会显示完整密钥，本机存储密钥摘要。服务运行时可在另一个终端管理密钥。
 
@@ -63,7 +69,7 @@ npm.cmd run device -- key revoke '<密钥 ID>'
 
 ## 局域网接入
 
-命令行初始化时，将 `--host` 设为设备的私有 IPv4 地址，启动时会自动准备 HTTPS 证书。使用自备证书时，同时提供 `--tls-cert` 和 `--tls-key`。客户端使用启动时显示的 HTTPS 地址，并信任覆盖该地址的证书。工作目录和设备数据目录须彼此独立，HTTPS 私钥放在工作目录之外。
+命令行初始化时，将 `--host` 设为设备的私有 IPv4 地址，启动时会自动准备 HTTPS 证书。使用自备证书时，同时提供 `--tls-cert` 和 `--tls-key`。客户端使用启动时显示的 HTTPS 地址，并信任覆盖该地址的证书。DesktopReach 的认证数据和 HTTPS 私钥属于本机私有数据。
 
 ## 本机测试
 

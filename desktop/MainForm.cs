@@ -17,7 +17,6 @@ namespace DesktopReach
         private const int MaxPairingLength = 16384;
         private static readonly Color Accent = Color.FromArgb(21, 105, 96);
         private readonly DeviceProcess device;
-        private readonly TextBox workspace = PathBox("共享目录", false);
         private readonly ComboBox host = new ComboBox {
             Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "局域网 IPv4"
         };
@@ -99,8 +98,6 @@ namespace DesktopReach
             serviceLayout.Padding = new Padding(16, 12, 16, 12);
             servicePage.Controls.Add(serviceLayout);
             settings = Stack();
-            settings.Controls.Add(LabelFor("共享目录"));
-            settings.Controls.Add(Field(workspace, "选择目录", () => ChooseWorkspace()));
             var network = Row(2);
             network.Dock = DockStyle.Top;
             network.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -116,6 +113,7 @@ namespace DesktopReach
             settings.Controls.Add(network);
             serviceLayout.Controls.Add(settings);
             serviceLayout.Controls.Add(toggle);
+            serviceLayout.Controls.Add(LabelFor("配对后可读取当前 Windows 账号有权查看的文件。"));
             serviceLayout.Controls.Add(LabelFor("MCP 地址"));
             serviceLayout.Controls.Add(TextWithButtons(address, copyAddress, exportCertificate));
             serviceLayout.Controls.Add(LabelFor("到「密钥」页创建其他电脑使用的接入信息。"));
@@ -185,7 +183,6 @@ namespace DesktopReach
             var current = device.LoadSettings();
             RefreshLanAddresses(current == null ? null : current.host);
             if (current == null) return;
-            workspace.Text = current.workspace;
             port.Value = Math.Min(65535, Math.Max(0, current.port));
             storedSettings = current;
             if (string.IsNullOrEmpty(current.tlsCert) || HasCertificateFiles(current)) await RefreshKeysAsync();
@@ -218,12 +215,10 @@ namespace DesktopReach
                 await device.StopAsync();
                 return;
             }
-            if (!Directory.Exists(workspace.Text)) throw new InvalidOperationException("请先选择共享目录。");
             RefreshLanAddresses(host.SelectedItem as string);
             var selectedHost = host.SelectedItem as string;
             if (selectedHost == null) throw new InvalidOperationException("未找到可用的局域网 IPv4，请连接网络后重试。");
             var newConfig = new DeviceSettings {
-                workspace = workspace.Text,
                 host = selectedHost,
                 port = (int)port.Value,
             };
@@ -358,7 +353,7 @@ namespace DesktopReach
             status.ForeColor = running ? Accent : Color.FromArgb(67, 85, 91);
             tray.Text = "DesktopReach · " + status.Text;
             keyHint.Text = configured ? (keys.Items.Count == 0 ? "还没有访问密钥" : "访问密钥")
-                : "请先在服务页选择共享目录并启动。";
+                : "请先在「服务」页启动服务。";
             if (!running)
             {
                 address.Clear();
@@ -419,12 +414,6 @@ namespace DesktopReach
             base.Dispose(disposing);
         }
 
-        private void ChooseWorkspace()
-        {
-            using (var dialog = new FolderBrowserDialog { Description = "选择 DesktopReach 可以读取的共享目录", SelectedPath = workspace.Text })
-                if (dialog.ShowDialog(this) == DialogResult.OK) workspace.Text = dialog.SelectedPath;
-        }
-
         private async Task ExportCertificateAsync()
         {
             var active = endpoint;
@@ -454,9 +443,9 @@ namespace DesktopReach
                 || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31));
         }
 
-        private static TextBox PathBox(string name, bool readOnly = true)
+        private static TextBox PathBox(string name)
         {
-            return new TextBox { Dock = DockStyle.Fill, ReadOnly = readOnly, AccessibleName = name };
+            return new TextBox { Dock = DockStyle.Fill, ReadOnly = true, AccessibleName = name };
         }
 
         private static Label LabelFor(string text)
@@ -503,11 +492,5 @@ namespace DesktopReach
             return row;
         }
 
-        private static TableLayoutPanel Field(TextBox box, string title, Action action)
-        {
-            var button = Button(title);
-            button.Click += (_, __) => action();
-            return TextWithButtons(box, button);
-        }
     }
 }

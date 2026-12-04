@@ -23,8 +23,12 @@ export function isWithin(directory, target) {
 }
 
 export async function writeJsonFile(path, value, { replace = false } = {}) {
+  return writeFileAtomically(path, JSON.stringify(value, null, 2), { replace });
+}
+
+export async function writeFileAtomically(path, contents, { replace = false } = {}) {
   const pending = path + '.' + randomUUID() + '.tmp';
-  await writeFile(pending, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 });
+  await writeFile(pending, contents, { flag: 'wx', mode: 0o600 });
   try {
     await (replace ? rename : link)(pending, path);
   } finally {

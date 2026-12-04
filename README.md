@@ -15,6 +15,12 @@
 
 接入信息包含设备的 HTTPS 地址、公开证书和该使用者的访问密钥。请像保管访问密钥一样保管接入文件。DesktopReach 使用 Supergateway 在本机连接 Codex，并在这条连接中校验设备的公开证书。连接端打开管理窗口后即可配置 Codex。
 
+「配置 Codex」和「重新接入」会将独立连接器安装在控制端的 `%LOCALAPPDATA%\DesktopReach\client`，接入记录存放在同一数据目录的 `connections` 下。Codex 启动 Node.js 时直接使用这里的文件。旧配置如果仍指向项目里的 `src/paired-stdio.mjs`，在新版的「接入」页选中设备并点击「重新接入」，然后重开 Codex。
+
+### 其他支持 STDIO 的 Agent
+
+控制端安装 Node.js 22.12 或更高版本，将 `dist/DesktopReachConnector.mjs` 和 `.desktopreach` 接入文件放到本机。添加 STDIO MCP 时，命令填写 Node.js，参数按顺序填写 `DesktopReachConnector.mjs` 和 `.desktopreach` 的绝对路径。这样 Agent 可以从这两个文件直接启动连接。
+
 ### 手动配置其他 MCP 客户端
 
 回到 C 的「服务」页复制 MCP 地址，点击「导出证书」打开包含 `.cer` 和 `.pem` 的公开证书文件夹。在客户端信任公开证书，填入 HTTPS 地址及各自的 `Authorization: Bearer <完整密钥>`。
@@ -30,7 +36,7 @@ npm.cmd ci --ignore-scripts
 npm.cmd run build:desktop
 ```
 
-构建出的程序从项目目录加载服务脚本和依赖。
+构建生成托盘程序 `DesktopReach.exe` 和独立 MCP 连接器 `DesktopReachConnector.mjs`。托盘程序在项目目录中完成服务管理和首次配置。
 
 ## 命令行运行
 

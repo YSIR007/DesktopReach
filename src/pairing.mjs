@@ -5,17 +5,16 @@ import { Agent } from 'node:https';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { checkServerIdentity } from 'node:tls';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import nodeFetch from 'node-fetch';
-import { cleanComputerName, computerNameHeader, decodeComputerName, isLanIPv4, isWithin, writeJsonFile } from './device-config.mjs';
+import { cleanComputerName, computerNameHeader, decodeComputerName, isLanIPv4, isWithin, writeFileAtomically, writeJsonFile } from './device-config.mjs';
 import { isAccessToken } from './keys.mjs';
 
 const maxPairingLength = 16_384;
 const connectionNamePattern = /^desktopreach_((?:\d{1,3}_){3}\d{1,3})_(\d{1,5})$/;
-const stdioEntry = fileURLToPath(new URL('./paired-stdio.mjs', import.meta.url));
+const connectorFilename = 'DesktopReachConnector.mjs';
 const runFile = promisify(execFile);
 const codexOptions = { windowsHide: true, timeout: 10_000 };
 
@@ -120,15 +119,37 @@ async function verifyPairing(pairing) {
   }
 }
 
-async function openConnectionDirectory(dataDirectory, create = false) {
-  const directory = join(dataDirectory, 'connections');
+async function openLocalDirectory(dataDirectory, name, create = false) {
+  const directory = join(dataDirectory, name);
   if (create) await mkdir(directory, { recursive: true, mode: 0o700 });
   const dataRoot = await realpath(dataDirectory);
-  const connectionRoot = await realpath(directory);
-  if (connectionRoot === dataRoot || !isWithin(dataRoot, connectionRoot)) {
-    throw new Error('接入信息必须保存在 DesktopReach 的本机数据目录。');
+  const resolved = await realpath(directory);
+  if (resolved === dataRoot || !isWithin(dataRoot, resolved)) {
+    throw new Error('接入信息和连接器必须保存在 DesktopReach 的本机数据目录。');
   }
-  return connectionRoot;
+  return resolved;
+}
+
+async function installConnector(dataDirectory) {
+  const bundle = await readFile(new URL('../dist/' + connectorFilename, import.meta.url)).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    throw new Error('找不到独立连接器，请更新完整的 DesktopReach 构建文件。');
+  });
+  const directory = await openLocalDirectory(dataDirectory, 'client', true);
+  const path = join(directory, connectorFilename);
+  await writeFileAtomically(path, bundle, { replace: true });
+  return path;
+}
+
+async function isManagedConnector(dataDirectory, path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return false;
+  if (basename(path) === 'paired-stdio.mjs') return true;
+  if (basename(path) !== connectorFilename) return false;
+  const directory = await openLocalDirectory(dataDirectory, 'client').catch(async (error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return join(await realpath(dataDirectory), 'client');
+  });
+  return resolve(path) === join(directory, connectorFilename);
 }
 
 function getSavedUrl(name) {
@@ -187,7 +208,7 @@ async function checkConnection(connection) {
 
 export async function listConnections(dataDirectory, check = false) {
   let directory;
-  try { directory = await openConnectionDirectory(dataDirectory); }
+  try { directory = await openLocalDirectory(dataDirectory, 'connections'); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   const names = (await readdir(directory, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && entry.name.endsWith('.desktopreach'))
@@ -214,7 +235,8 @@ export async function configureCodex(dataDirectory, codexPath, pairing) {
   const lastSeenAt = new Date().toISOString();
   const url = new URL(pairing.url);
   const name = 'desktopreach_' + url.hostname.replaceAll('.', '_') + '_' + (url.port || '443');
-  const connectionRoot = await openConnectionDirectory(dataDirectory, true);
+  const connector = await installConnector(dataDirectory);
+  const connectionRoot = await openLocalDirectory(dataDirectory, 'connections', true);
   const path = join(connectionRoot, name + '.desktopreach');
   const previous = await readFile(path, 'utf8').then(JSON.parse).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
@@ -222,7 +244,7 @@ export async function configureCodex(dataDirectory, codexPath, pairing) {
   });
   await writeJsonFile(path, { ...pairing, deviceName, lastSeenAt }, { replace: true });
   try {
-    await runFile(codexPath, ['mcp', 'add', name, '--', process.execPath, stdioEntry, path], codexOptions);
+    await runFile(codexPath, ['mcp', 'add', name, '--', process.execPath, connector, path], codexOptions);
   } catch {
     if (previous === undefined) await unlink(path);
     else await writeJsonFile(path, previous, { replace: true });
@@ -232,7 +254,7 @@ export async function configureCodex(dataDirectory, codexPath, pairing) {
 }
 
 export async function reconnectDevice(dataDirectory, codexPath, name) {
-  const directory = await openConnectionDirectory(dataDirectory);
+  const directory = await openLocalDirectory(dataDirectory, 'connections');
   const connection = await loadConnection(directory, name);
   if (connection.summary.status === 'invalid') throw new Error('接入记录无效，请重新导入接入信息。');
   return configureCodex(dataDirectory, codexPath, parsePairing(connection.text, { saved: true }));
@@ -240,7 +262,7 @@ export async function reconnectDevice(dataDirectory, codexPath, name) {
 
 export async function removeConnection(dataDirectory, codexPath, name) {
   if (!codexPath || !isAbsolute(codexPath)) throw new Error('未找到 Codex 应用。');
-  const directory = await openConnectionDirectory(dataDirectory);
+  const directory = await openLocalDirectory(dataDirectory, 'connections');
   const { path, statusPath } = await loadConnection(directory, name);
   let configuration;
   try {
@@ -254,8 +276,7 @@ export async function removeConnection(dataDirectory, codexPath, name) {
   if (configuration) {
     const args = configuration.transport?.args;
     if (configuration.transport?.type !== 'stdio' || args?.length !== 2 ||
-        typeof args[0] !== 'string' || typeof args[1] !== 'string' ||
-        !isAbsolute(args[0]) || basename(args[0]) !== basename(stdioEntry) || resolve(args[1]) !== path) {
+        typeof args[1] !== 'string' || resolve(args[1]) !== path || !await isManagedConnector(dataDirectory, args[0])) {
       throw new Error('Codex 中的同名配置已指向其他接入，请在 Codex 中检查。');
     }
     try { await runFile(codexPath, ['mcp', 'remove', name], codexOptions); }

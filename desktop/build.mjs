@@ -11,6 +11,7 @@ const compiler = ['Framework64', 'Framework']
 
 if (process.platform !== 'win32' || !compiler) throw new Error('构建托盘应用需要 Windows 和 .NET Framework 编译器');
 
+await import('./build-connector.mjs');
 mkdirSync(output, { recursive: true });
 const executable = join(output, 'DesktopReach.exe');
 const sources = readdirSync(desktop).filter((filename) => filename.endsWith('.cs')).map((filename) => join(desktop, filename));

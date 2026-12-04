@@ -276,11 +276,13 @@ test('局域网启动自动生成公开证书，同一地址重启后仍可使�
     assert.ok(!registration.includes(token), '访问密钥不能写入 Codex 命令参数');
     const [action, name, separator, command, ...args] = JSON.parse(registration);
     assert.deepEqual([action, name, separator], ['add', result.name, '--']);
+    const localData = await realpath(clientDirectory);
+    assert.equal(args[0], join(localData, 'client', 'DesktopReachConnector.mjs'), 'Codex 应启动用户数据目录中的独立连接器');
     const [online] = JSON.parse(await runCli('connections', 'check', '--data-dir', clientDirectory));
     assert.deepEqual([online.deviceName, online.status], [hostname(), 'online']);
     assert.ok(!online.token && !online.certificate);
     assert.deepEqual(await device.waitForControllers((entries) => entries.length === 0), []);
-    const bridge = new StdioClientTransport({ command, args });
+    const bridge = new StdioClientTransport({ command, args, cwd: root });
     const client = new Client({ name: 'desktopreach-pairing-acceptance', version: '0.1.0' });
     try {
       await client.connect(bridge, { timeout: 12_000 });
@@ -306,8 +308,11 @@ test('局域网启动自动生成公开证书，同一地址重启后仍可使�
         '--data-dir', clientDirectory, '--codex', process.execPath], { cwd: root, windowsHide: true, timeout: 25_000 });
       return stdout.trim();
     }
+    const legacyScript = fileURLToPath(new URL('../src/paired-stdio.mjs', import.meta.url));
+    await writeFile(registrationPath, JSON.stringify([action, name, separator, command, legacyScript, args[1]]));
     const reconnected = JSON.parse(await manageConnection('reconnect'));
     assert.equal(reconnected.status, 'online');
+    assert.deepEqual(JSON.parse(await readLocalFile(registrationPath, 'utf8')), JSON.parse(registration));
     await runCli('key', 'revoke', id, '--data-dir', dataDirectory);
     const [revoked] = JSON.parse(await runCli('connections', 'check', '--data-dir', clientDirectory));
     assert.equal(revoked.status, 'unauthorized');
